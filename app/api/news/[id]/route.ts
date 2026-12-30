@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import type { ApiNewsItem } from "../route";
 import { fetchFromBackend } from "../../backend-helper";
+import { getAuthenticatedUser, requireAuth } from "../../auth-session";
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -23,6 +24,17 @@ export async function GET(request: NextRequest, { params }: Params) {
     if (res && res.ok) {
       const data = await res.json();
       if (data && (data.id || data.slug)) {
+        if (data.status && data.status !== "Published") {
+          const user = await getAuthenticatedUser(request);
+          const canViewDraft =
+            user &&
+            (user.roleId === "super_admin" ||
+              user.permissions.includes("news:view") ||
+              user.permissions.includes("news:manage"));
+          if (!canViewDraft) {
+            return NextResponse.json({ error: "Article not found" }, { status: 404 });
+          }
+        }
         return NextResponse.json(normalizeArticle(data));
       }
     }
@@ -32,6 +44,9 @@ export async function GET(request: NextRequest, { params }: Params) {
 }
 
 export async function PUT(request: NextRequest, { params }: Params) {
+  const { errorResponse } = await requireAuth(request, "news:manage");
+  if (errorResponse) return errorResponse;
+
   const { id } = await params;
   try {
     const body = await request.json();
@@ -56,6 +71,9 @@ export async function PUT(request: NextRequest, { params }: Params) {
 }
 
 export async function DELETE(request: NextRequest, { params }: Params) {
+  const { errorResponse } = await requireAuth(request, "news:manage");
+  if (errorResponse) return errorResponse;
+
   const { id } = await params;
   try {
     const res = await fetchFromBackend(`/news/${encodeURIComponent(id)}`, {

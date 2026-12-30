@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
 import {
   ApiProductItem,
   defaultProductsData,
@@ -6,6 +7,7 @@ import {
   setMemoryProducts,
 } from "./products-store";
 import { fetchFromBackend } from "../backend-helper";
+import { requireAuth } from "../auth-session";
 
 // Vercel serverless config: allow 30s execution and 10MB body for image uploads
 export const maxDuration = 30;
@@ -35,7 +37,10 @@ export async function GET() {
   return NextResponse.json(currentMemory);
 }
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "products:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await req.json();
     const memoryProducts = getMemoryProducts();

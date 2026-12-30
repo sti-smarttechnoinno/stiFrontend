@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../../backend-helper";
+import { requireAuth } from "../../auth-session";
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -37,6 +38,9 @@ export async function GET(request: NextRequest, { params }: Params) {
 }
 
 export async function PUT(request: NextRequest, { params }: Params) {
+  const { errorResponse } = await requireAuth(request, "solutions:manage");
+  if (errorResponse) return errorResponse;
+
   const { id } = await params;
   try {
     const body = await request.json();
@@ -58,6 +62,9 @@ export async function PUT(request: NextRequest, { params }: Params) {
 }
 
 export async function DELETE(request: NextRequest, { params }: Params) {
+  const { errorResponse } = await requireAuth(request, "solutions:manage");
+  if (errorResponse) return errorResponse;
+
   const { id } = await params;
   try {
     const res = await fetchFromBackend(`/solutions/${encodeURIComponent(id)}`, {

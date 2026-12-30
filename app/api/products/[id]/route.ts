@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getMemoryProducts, updateMemoryProduct, deleteMemoryProduct } from "../products-store";
 import { fetchFromBackend } from "../../backend-helper";
+import { requireAuth } from "../../auth-session";
 
 // Vercel serverless config: allow 30s execution and 10MB body for image uploads
 export const maxDuration = 30;
@@ -14,7 +15,7 @@ interface Params {
 export async function GET(request: NextRequest, { params }: Params) {
   const { id } = await params;
   try {
-    const res = await fetchFromBackend(`/products/${id}`, { cache: "no-store" }, 10000);
+    const res = await fetchFromBackend(`/products/${encodeURIComponent(String(id))}`, { cache: "no-store" }, 10000);
     if (res && res.ok) {
       const data = await res.json().catch(() => null);
       if (data && (data.id || data.slug)) {
@@ -44,12 +45,15 @@ export async function GET(request: NextRequest, { params }: Params) {
 }
 
 export async function PUT(request: NextRequest, { params }: Params) {
+  const { errorResponse } = await requireAuth(request, "products:manage");
+  if (errorResponse) return errorResponse;
+
   const { id } = await params;
   try {
     const body = await request.json();
 
     try {
-      const res = await fetchFromBackend(`/products/${id}`, {
+      const res = await fetchFromBackend(`/products/${encodeURIComponent(String(id))}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -91,12 +95,15 @@ export async function PUT(request: NextRequest, { params }: Params) {
 }
 
 export async function DELETE(request: NextRequest, { params }: Params) {
+  const { errorResponse } = await requireAuth(request, "products:manage");
+  if (errorResponse) return errorResponse;
+
   const { id } = await params;
   try {
     deleteMemoryProduct(id);
 
     try {
-      await fetchFromBackend(`/products/${id}`, {
+      await fetchFromBackend(`/products/${encodeURIComponent(String(id))}`, {
         method: "DELETE",
       }, 10000);
     } catch {}

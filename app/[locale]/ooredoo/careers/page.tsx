@@ -9,8 +9,7 @@ import RecruitmentTimeline from '@/app/components/careers/RecruitmentTimeline';
 import ApplicationForm from '@/app/components/careers/ApplicationForm';
 import CareerFAQ from '@/app/components/careers/CareerFAQ';
 import FinalCTA from '@/app/components/FinalCTA';
-
-const BACKEND_API_URL = process.env.BACKEND_API_URL || "http://127.0.0.1:8000/api";
+import { fetchFromBackend } from '@/app/api/backend-helper';
 
 export const metadata: Metadata = {
   title: "Careers | Join STI Official Ooredoo Distributor Algeria",
@@ -72,16 +71,11 @@ interface JobFromApi {
 
 async function fetchJobs(): Promise<JobFromApi[]> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2000);
-
-    const res = await fetch(`${BACKEND_API_URL}/jobs?status=Published`, {
+    const res = await fetchFromBackend("/jobs?status=Published", {
       cache: "no-store",
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
+    }, 5000);
 
-    if (res.ok) {
+    if (res && res.ok) {
       const data = await res.json().catch(() => null);
       if (Array.isArray(data) && data.length > 0) {
         return data.filter((j: JobFromApi) => j.status === "Published");

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../../backend-helper";
+import { checkRateLimit as sharedRateLimit } from "../../auth-session";
+import { escapeHtml, readBoundedJson } from "../../form-security";
 
 export interface VivoContactMessageItem {
   id: number | string;
@@ -40,32 +42,14 @@ function checkRateLimit(ip: string): { allowed: boolean; retryAfterSeconds: numb
 
 export async function POST(req: NextRequest) {
   try {
-    // 1. Extract client IP for rate limiting
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
+    const rateLimited = sharedRateLimit(req, "form-vivo-messages", 3, 10 * 60 * 1000);
+    if (rateLimited) return rateLimited;
 
-    // 2. Rate Limit Check
-    const rateCheck = checkRateLimit(ip);
-    if (!rateCheck.allowed) {
-      return NextResponse.json(
-        {
-          error: "rate_limit_exceeded",
-          message: "Trop de tentatives. Veuillez patienter avant d'envoyer un nouveau message.",
-          retryAfter: rateCheck.retryAfterSeconds,
-        },
-        {
-          status: 429,
-          headers: {
-            "Retry-After": String(rateCheck.retryAfterSeconds),
-          },
-        }
-      );
-    }
-
-    const body = await req.json();
+    const { data: body, errorResponse: bodyError } = await readBoundedJson(req, 100 * 1024);
+    if (bodyError) return bodyError;
 
     // 3. Anti-Spam Honeypot Check
     if (body.hp_website && String(body.hp_website).trim() !== "") {
-      console.warn(`[Anti-Spam] Honeypot triggered on VIVO support form by IP ${ip}`);
       return NextResponse.json({ success: true, message: "Demande reçue avec succès." });
     }
 
@@ -191,14 +175,14 @@ export async function POST(req: NextRequest) {
                 <tr>
                   <td style="padding-bottom: 10px; border-bottom: 1px solid #e8e7e2;">
                     <span style="font-size: 11px; font-weight: 700; color: #697587; text-transform: uppercase; letter-spacing: 0.08em;">Expéditeur :</span>
-                    <div style="font-size: 16px; font-weight: 700; color: #102039; margin-top: 2px;">${name}</div>
+                    <div style="font-size: 16px; font-weight: 700; color: #102039; margin-top: 2px;">${escapeHtml(name)}</div>
                   </td>
                 </tr>
                 <tr>
                   <td style="padding: 10px 0; border-bottom: 1px solid #e8e7e2;">
                     <span style="font-size: 11px; font-weight: 700; color: #697587; text-transform: uppercase; letter-spacing: 0.08em;">Adresse E-mail :</span>
                     <div style="font-size: 14px; font-weight: 600; color: #5f8dff; margin-top: 2px;">
-                      <a href="mailto:${email}" style="color: #5f8dff; text-decoration: none;">${email}</a>
+                      <a href="mailto:${encodeURIComponent(email)}" style="color: #5f8dff; text-decoration: none;">${escapeHtml(email)}</a>
                     </div>
                   </td>
                 </tr>
@@ -207,7 +191,7 @@ export async function POST(req: NextRequest) {
                     ? `<tr>
                   <td style="padding: 10px 0; border-bottom: 1px solid #e8e7e2;">
                     <span style="font-size: 11px; font-weight: 700; color: #697587; text-transform: uppercase; letter-spacing: 0.08em;">Téléphone / Wilaya :</span>
-                    <div style="font-size: 14px; font-weight: 600; color: #102039; margin-top: 2px;">${phone}</div>
+                    <div style="font-size: 14px; font-weight: 600; color: #102039; margin-top: 2px;">${escapeHtml(phone)}</div>
                   </td>
                 </tr>`
                     : ""
@@ -216,7 +200,7 @@ export async function POST(req: NextRequest) {
                   <td style="padding-top: 10px;">
                     <span style="font-size: 11px; font-weight: 700; color: #697587; text-transform: uppercase; letter-spacing: 0.08em;">Sujet de la demande :</span>
                     <div style="display: inline-block; font-size: 13px; font-weight: 700; color: #102039; background-color: rgba(95, 141, 255, 0.15); padding: 3px 10px; border-radius: 4px; margin-top: 4px;">
-                      ${humanSubject}
+                      ${escapeHtml(humanSubject)}
                     </div>
                   </td>
                 </tr>
@@ -227,17 +211,17 @@ export async function POST(req: NextRequest) {
                 <span style="font-size: 11px; font-weight: 700; color: #697587; text-transform: uppercase; letter-spacing: 0.08em; display: block; margin-bottom: 8px;">
                   Message :
                 </span>
-                <div style="background-color: #ffffff; border-left: 3px solid #5f8dff; padding: 18px 20px; border-radius: 0 8px 8px 0; border-top: 1px solid #e8e7e2; border-right: 1px solid #e8e7e2; border-bottom: 1px solid #e8e7e2; color: #102039; font-size: 14px; line-height: 1.65; white-space: pre-wrap;">${message}</div>
+                <div style="background-color: #ffffff; border-left: 3px solid #5f8dff; padding: 18px 20px; border-radius: 0 8px 8px 0; border-top: 1px solid #e8e7e2; border-right: 1px solid #e8e7e2; border-bottom: 1px solid #e8e7e2; color: #102039; font-size: 14px; line-height: 1.65; white-space: pre-wrap;">${escapeHtml(message)}</div>
               </div>
 
               <!-- Reply Action Button -->
               <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
                 <tr>
                   <td align="center">
-                    <a href="mailto:${email}?subject=Re:%20[VIVO%20Support]%20${encodeURIComponent(
+                    <a href="mailto:${encodeURIComponent(email)}?subject=Re:%20[VIVO%20Support]%20${encodeURIComponent(
                       humanSubject
                     )}" style="display: inline-block; background-color: #102039; color: #ffffff; font-size: 14px; font-weight: 700; text-decoration: none; padding: 14px 28px; border-radius: 6px; letter-spacing: 0.02em;">
-                      Répondre directement à ${name}
+                      Répondre directement à ${escapeHtml(name)}
                     </a>
                   </td>
                 </tr>

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../backend-helper";
+import { requireAuth } from "../auth-session";
 
 export interface DayHours {
   open: string;
@@ -107,6 +108,9 @@ function cleanMerge(target: any, source: any): any {
   const result = Array.isArray(target) ? [...target] : { ...target };
 
   for (const key of Object.keys(source)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      continue;
+    }
     const val = source[key];
     if (val !== null && val !== undefined && val !== "") {
       if (typeof val === "object" && !Array.isArray(val)) {
@@ -147,6 +151,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const { errorResponse } = await requireAuth(request, "settings:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await request.json();
     const incomingPrefs = body.preferences || body;

@@ -6,6 +6,7 @@ import {
   setMemoryJobs,
 } from "./jobs-store";
 import { fetchFromBackend } from "../backend-helper";
+import { requireAuth } from "../auth-session";
 
 export type { ApiJobItem };
 
@@ -71,7 +72,10 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(currentData);
 }
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "openings:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await req.json();
 

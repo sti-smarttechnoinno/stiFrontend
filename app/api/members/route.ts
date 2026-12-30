@@ -1,6 +1,23 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../backend-helper";
+import { hashPassword, invalidateUserSessions, requireAuth, type SessionUser } from "../auth-session";
+import { getPermissionsForRole } from "../roles/roles-store";
+
+function canAssignRole(caller: SessionUser, targetRoleId: string, targetRoleName?: string): boolean {
+  if (caller.roleId === "super_admin") return true;
+  if (targetRoleId === "super_admin") return false;
+  const targetPerms = getPermissionsForRole(targetRoleId, targetRoleName || "");
+  return targetPerms.every((p) => caller.permissions.includes(p));
+}
+
+function isProtectedAdmin(user: Partial<MemberItem> | undefined, id: string | number): boolean {
+  return (
+    String(id) === "1" ||
+    user?.username?.toLowerCase() === "admin" ||
+    user?.roleId === "super_admin"
+  );
+}
 import {
   UserItem as MemberItem,
   getMemoryUsers as getMemoryMembers,
@@ -12,7 +29,10 @@ export const revalidate = 0;
 
 export type { MemberItem };
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const { errorResponse } = await requireAuth(request, "members:view");
+  if (errorResponse) return errorResponse;
+
   let memoryMembers = getMemoryMembers();
 
   try {
@@ -41,7 +61,7 @@ export async function GET() {
                 roleId: bMember.role_id || bMember.roleId || existing.roleId || "viewer",
                 roleName: bMember.role_name || bMember.roleName || existing.roleName || "Viewer",
                 status: bMember.status || existing.status || "Active",
-                password: existing.password || "password",
+                password: existing.password,
               });
             } else {
               localMap.set(key, {
@@ -49,7 +69,6 @@ export async function GET() {
                 name: bMember.name || bMember.username || "Backend Member",
                 username: (bMember.username || bMember.name || (bMember.email ? bMember.email.split("@")[0] : `member_${bMember.id}`)).toLowerCase().replace(/^@/, ""),
                 email: bMember.email || "",
-                password: "password",
                 roleId: bMember.role_id || bMember.roleId || "viewer",
                 roleName: bMember.role_name || bMember.roleName || "Viewer",
                 status: bMember.status || "Active",
@@ -71,12 +90,21 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const { user: caller, errorResponse } = await requireAuth(request, "members:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await request.json();
     const { name, username, email, password, roleId, roleName, status } = body;
 
     if (!name || !username || !password) {
       return NextResponse.json({ error: "Name, username, and password are required." }, { status: 400 });
+    }
+
+    const requestedRoleId = roleId || "viewer";
+    const requestedRoleName = roleName || "Viewer";
+    if (!canAssignRole(caller, requestedRoleId, requestedRoleName)) {
+      return NextResponse.json({ error: "Forbidden: cannot assign a role with privileges you do not hold." }, { status: 403 });
     }
 
     let memoryMembers = getMemoryMembers();
@@ -95,9 +123,9 @@ export async function POST(request: NextRequest) {
       name: name.trim(),
       username: cleanUsername,
       email: (email || "").trim(),
-      password: password.trim(),
-      roleId: roleId || "viewer",
-      roleName: roleName || "Viewer",
+      password: hashPassword(password.trim()),
+      roleId: requestedRoleId,
+      roleName: requestedRoleName,
       status: status || "Active",
       lastLogin: "Never",
       createdAt: new Date().toISOString(),
@@ -106,11 +134,11 @@ export async function POST(request: NextRequest) {
     memoryMembers.push(newMember);
     setMemoryMembers(memoryMembers);
 
-    // Sync to Laravel Backend if online
+    // Sync to Laravel Backend if online (send raw password on creation, not local hash)
     fetchFromBackend("/members", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(newMember),
+      body: JSON.stringify({ ...newMember, password: password.trim() }),
     }).catch(() => null);
 
     const { password: _, ...result } = newMember;
@@ -121,12 +149,19 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
+  const { user: caller, errorResponse } = await requireAuth(request, "members:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await request.json();
     const { id, name, username, email, password, roleId, roleName, status, lastLogin } = body;
 
     if (!id) {
       return NextResponse.json({ error: "User ID is required." }, { status: 400 });
+    }
+
+    if (roleId !== undefined && !canAssignRole(caller, roleId, roleName)) {
+      return NextResponse.json({ error: "Forbidden: cannot assign a role with privileges you do not hold." }, { status: 403 });
     }
 
     let memoryMembers = getMemoryMembers();
@@ -143,7 +178,6 @@ export async function PUT(request: NextRequest) {
               name: u.name || u.username || "User",
               username: (u.username || u.name || "").toLowerCase().replace(/^@/, ""),
               email: u.email || "",
-              password: "password",
               roleId: u.role_id || u.roleId || "viewer",
               roleName: u.role_name || u.roleName || "Viewer",
               status: u.status || "Active",
@@ -166,6 +200,9 @@ export async function PUT(request: NextRequest) {
     }
 
     const existing = memoryMembers[index];
+    if (caller.roleId !== "super_admin" && isProtectedAdmin(existing, id)) {
+      return NextResponse.json({ error: "Forbidden: only a Super Admin can modify a Super Admin account." }, { status: 403 });
+    }
 
     if (username && username.trim().toLowerCase().replace(/^@/, "") !== existing.username.toLowerCase().replace(/^@/, "")) {
       const cleanU = username.trim().toLowerCase().replace(/^@/, "");
@@ -187,17 +224,23 @@ export async function PUT(request: NextRequest) {
     };
 
     if (password && password.trim()) {
-      updatedMember.password = password.trim();
+      updatedMember.password = hashPassword(password.trim());
     }
 
     memoryMembers[index] = updatedMember;
     setMemoryMembers(memoryMembers);
+    invalidateUserSessions(id);
 
-    // Sync to Laravel Backend if online
-    fetchFromBackend(`/members/${id}`, {
+    // Sync to Laravel Backend if online without leaking local password hash
+    const { password: _localHash, ...syncPayload } = updatedMember;
+    fetchFromBackend(`/members/${encodeURIComponent(String(id))}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(updatedMember),
+      body: JSON.stringify(
+        password && password.trim()
+          ? { ...syncPayload, password: password.trim() }
+          : syncPayload
+      ),
     }).catch(() => null);
 
     const { password: _, ...result } = updatedMember;
@@ -208,6 +251,9 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const { errorResponse } = await requireAuth(request, "members:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
@@ -230,7 +276,6 @@ export async function DELETE(request: NextRequest) {
               name: u.name || u.username || "User",
               username: (u.username || u.name || "").toLowerCase().replace(/^@/, ""),
               email: u.email || "",
-              password: "password",
               roleId: u.role_id || u.roleId || "viewer",
               roleName: u.role_name || u.roleName || "Viewer",
               status: u.status || "Active",
@@ -245,15 +290,16 @@ export async function DELETE(request: NextRequest) {
       } catch {}
     }
 
-    if (targetUser && (targetUser.username === "admin" || String(targetUser.id) === "1")) {
+    if (String(id) === "1" || (targetUser && (targetUser.username === "admin" || targetUser.roleId === "super_admin"))) {
       return NextResponse.json({ error: "The default Super Admin account cannot be deleted." }, { status: 403 });
     }
 
     memoryMembers = memoryMembers.filter((m) => String(m.id) !== String(id));
     setMemoryMembers(memoryMembers);
+    invalidateUserSessions(id);
 
     // Sync deletion to Laravel Backend if online
-    fetchFromBackend(`/members/${id}`, {
+    fetchFromBackend(`/members/${encodeURIComponent(String(id))}`, {
       method: "DELETE",
     }).catch(() => null);
 
