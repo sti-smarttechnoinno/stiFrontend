@@ -29,11 +29,11 @@ export async function fetchFromBackend(endpoint: string, options: RequestInit = 
   }
 
   if (!headers.has("Origin")) {
-    headers.set("Origin", "https://sti.dz");
+    headers.set("Origin", "https://stialgerie.com");
   }
 
   if (!headers.has("Referer")) {
-    headers.set("Referer", "https://sti.dz/");
+    headers.set("Referer", "https://stialgerie.com/");
   }
 
   if (!headers.has("X-Requested-With")) {
