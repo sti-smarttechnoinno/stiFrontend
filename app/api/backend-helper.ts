@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { parseAndVerifySessionToken, SESSION_COOKIE_NAME } from "./auth-session";
 
 let cachedWorkingBaseUrl: string | null = null;
 let lastCheckTime = 0;
@@ -7,14 +8,9 @@ const CHECK_CACHE_TTL_MS = 60000; // 60 seconds
 export async function getBackendTokenFromSession(): Promise<string | null> {
   try {
     const cookieStore = await cookies();
-    const rawCookie = cookieStore.get("sti_admin_token")?.value;
-    if (rawCookie) {
-      const parts = rawCookie.split("_");
-      const payloadBase64 = parts[parts.length - 1];
-      const rawJson = Buffer.from(payloadBase64, "base64").toString("utf-8");
-      const session = JSON.parse(rawJson);
-      return session?.backendToken || null;
-    }
+    const rawCookie = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = parseAndVerifySessionToken(rawCookie);
+    return session?.backendToken || null;
   } catch {
     // cookies() may throw outside of request context (e.g. static rendering)
   }
@@ -29,11 +25,11 @@ export async function fetchFromBackend(endpoint: string, options: RequestInit = 
   }
 
   if (!headers.has("Origin")) {
-    headers.set("Origin", "https://stialgerie.com");
+    headers.set("Origin", "https://sti.dz");
   }
 
   if (!headers.has("Referer")) {
-    headers.set("Referer", "https://stialgerie.com/");
+    headers.set("Referer", "https://sti.dz/");
   }
 
   if (!headers.has("X-Requested-With")) {
@@ -65,12 +61,6 @@ export async function fetchFromBackend(endpoint: string, options: RequestInit = 
   if (primaryUrl) {
     const cleanUrl = primaryUrl.replace(/\/+$/, "");
     urlsToTry.push(cleanUrl);
-
-    if (cleanUrl.startsWith("http://")) {
-      urlsToTry.push(cleanUrl.replace("http://", "https://"));
-    } else if (cleanUrl.startsWith("https://")) {
-      urlsToTry.push(cleanUrl.replace("https://", "http://"));
-    }
   }
 
   if (fallbackUrlsRaw) {

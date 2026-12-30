@@ -3,11 +3,30 @@ import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../../backend-helper";
 import { getPermissionsForRole } from "../../roles/roles-store";
 import { getMemoryUsers, UserItem } from "../../users/users-store";
+import {
+  checkRateLimit,
+  createSignedSessionToken,
+  SESSION_COOKIE_NAME,
+  stripSensitiveSessionFields,
+  verifyPassword,
+  verifySameOrigin,
+} from "../../auth-session";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export async function POST(request: NextRequest) {
+  const originError = verifySameOrigin(request);
+  if (originError) return originError;
+
+  const contentType = (request.headers.get("content-type") || "").toLowerCase();
+  if (!contentType.includes("application/json")) {
+    return NextResponse.json({ error: "Unsupported Content-Type." }, { status: 415 });
+  }
+
+  const rateLimited = checkRateLimit(request, "auth-login", 10, 15 * 60 * 1000);
+  if (rateLimited) return rateLimited;
+
   try {
     const body = await request.json().catch(() => null);
     if (!body) {
@@ -26,6 +45,7 @@ export async function POST(request: NextRequest) {
 
     let dbUser: any = null;
     let backendToken: string | undefined = undefined;
+    let backendRejected = false;
 
     // 1. Authenticate user against Backend DB API if reachable and healthy
     try {
@@ -45,12 +65,21 @@ export async function POST(request: NextRequest) {
           dbUser = backendData.user;
           backendToken = backendData.token;
         }
+      } else if (backendRes && (backendRes.status === 401 || backendRes.status === 403 || backendRes.status === 422)) {
+        backendRejected = true;
       }
     } catch {
       // Backend error, ignore and fallback to local user store
     }
 
-    // 2. If backend service is down/unreachable or user not authenticated on backend, query local user records
+    if (backendRejected) {
+      return NextResponse.json(
+        { error: "Invalid login credentials." },
+        { status: 401 }
+      );
+    }
+
+    // 2. If backend service is down/unreachable, query local user records
     if (!dbUser) {
       const users = getMemoryUsers();
       const inputLower = cleanUsername.toLowerCase();
@@ -67,7 +96,7 @@ export async function POST(request: NextRequest) {
         );
       });
 
-      if (!localUser || localUser.password !== inputPassword) {
+      if (!localUser || !verifyPassword(inputPassword, localUser.password)) {
         return NextResponse.json(
           { error: "Invalid login credentials." },
           { status: 401 }
@@ -99,17 +128,16 @@ export async function POST(request: NextRequest) {
       backendToken,
     };
 
-    const tokenPayload = Buffer.from(JSON.stringify(sessionUser)).toString("base64");
-    const token = `sti_sess_${Date.now()}_${tokenPayload}`;
     const maxAge = rememberMe ? 60 * 60 * 24 * 30 : 60 * 60 * 24;
+    const token = createSignedSessionToken(sessionUser, maxAge);
 
     const response = NextResponse.json({
       success: true,
-      user: sessionUser,
+      user: stripSensitiveSessionFields(sessionUser),
     });
 
     response.cookies.set({
-      name: "sti_admin_token",
+      name: SESSION_COOKIE_NAME,
       value: token,
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",

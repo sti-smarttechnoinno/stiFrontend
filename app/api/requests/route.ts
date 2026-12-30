@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../backend-helper";
+import { checkRateLimit as sharedRateLimit, requireAuth } from "../auth-session";
+import { escapeHtml, readBoundedJson } from "../form-security";
 
 export interface QuoteRequestItem {
   id: number | string;
@@ -42,7 +44,10 @@ function checkRateLimit(ip: string): boolean {
 
 let memoryRequests: QuoteRequestItem[] | null = null;
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "requests:view");
+  if (errorResponse) return errorResponse;
+
   try {
     const res = await fetchFromBackend("/requests", { cache: "no-store" }, 10000);
     if (res && res.ok) {
@@ -84,22 +89,14 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    // Extract IP address for rate limiting
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
+    const rateLimited = sharedRateLimit(req, "form-requests", 3, 10 * 60 * 1000);
+    if (rateLimited) return rateLimited;
 
-    // 1. Rate Limit Check
-    if (!checkRateLimit(ip)) {
-      return NextResponse.json(
-        { error: "Too many quote requests. Please wait 10 minutes before submitting again." },
-        { status: 429 }
-      );
-    }
-
-    const body = await req.json();
+    const { data: body, errorResponse: bodyError } = await readBoundedJson(req, 100 * 1024);
+    if (bodyError) return bodyError;
 
     // 2. Anti-Spam Honeypot Check
     if (body.hp_website && String(body.hp_website).trim() !== "") {
-      console.warn(`[Anti-Spam] Honeypot triggered by IP ${ip}`);
       return NextResponse.json({ success: true, message: "Quote request received." });
     }
 
@@ -146,11 +143,14 @@ export async function POST(req: NextRequest) {
       date: formattedDate,
     };
 
-    // Save in memory
+    // Save in memory (bounded to 200 entries)
     if (!memoryRequests) {
       memoryRequests = [];
     }
     memoryRequests.unshift(quoteData);
+    if (memoryRequests.length > 200) {
+      memoryRequests.length = 200;
+    }
 
     // 4. Save to Backend Database (if available)
     try {
@@ -174,7 +174,7 @@ export async function POST(req: NextRequest) {
         const fromEmail = process.env.RESEND_FROM_EMAIL || "STI Quotations <onboarding@resend.dev>";
 
         const productsListHtml = products.length > 0
-          ? `<ul style="margin: 4px 0 0 0; padding-left: 20px; color: #374151;">${products.map(p => `<li>${p}</li>`).join('')}</ul>`
+          ? `<ul style="margin: 4px 0 0 0; padding-left: 20px; color: #374151;">${products.map(p => `<li>${escapeHtml(p)}</li>`).join('')}</ul>`
           : '<span style="color: #6b7280;">None specified</span>';
 
         const emailHtml = `
@@ -186,26 +186,26 @@ export async function POST(req: NextRequest) {
 
             <div style="margin-bottom: 20px;">
               <h3 style="color: #111827; font-size: 16px; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;">Business & Contact Information</h3>
-              <p><strong>Business / Company Name:</strong> <span style="color: #D71920; font-weight: bold; font-size: 15px;">${businessName}</span></p>
-              <p><strong>Contact Person:</strong> ${contactPerson}</p>
-              <p><strong>Email Address:</strong> <a href="mailto:${email}">${email}</a></p>
-              <p><strong>Phone Number:</strong> <a href="tel:${phone}">${phone}</a></p>
-              <p><strong>Business Type:</strong> ${businessType || "N/A"}</p>
-              <p><strong>Preferred Contact Method:</strong> ${contactMethod || "Email"}</p>
+              <p><strong>Business / Company Name:</strong> <span style="color: #D71920; font-weight: bold; font-size: 15px;">${escapeHtml(businessName)}</span></p>
+              <p><strong>Contact Person:</strong> ${escapeHtml(contactPerson)}</p>
+              <p><strong>Email Address:</strong> <a href="mailto:${encodeURIComponent(email)}">${escapeHtml(email)}</a></p>
+              <p><strong>Phone Number:</strong> <a href="tel:${encodeURIComponent(phone)}">${escapeHtml(phone)}</a></p>
+              <p><strong>Business Type:</strong> ${escapeHtml(businessType || "N/A")}</p>
+              <p><strong>Preferred Contact Method:</strong> ${escapeHtml(contactMethod || "Email")}</p>
             </div>
 
             <div style="margin-bottom: 20px;">
               <h3 style="color: #111827; font-size: 16px; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;">Order & Volume Details</h3>
               <p><strong>Products / Solutions Requested:</strong></p>
               ${productsListHtml}
-              <p style="margin-top: 12px;"><strong>Estimated Monthly Volume:</strong> ${volume || "N/A"}</p>
+              <p style="margin-top: 12px;"><strong>Estimated Monthly Volume:</strong> ${escapeHtml(volume || "N/A")}</p>
             </div>
 
             ${message ? `
             <div style="margin-bottom: 20px;">
               <h3 style="color: #111827; font-size: 16px; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;">Additional Notes / Remarks</h3>
               <div style="background-color: #f9fafb; padding: 14px; border-radius: 10px; font-style: italic; color: #374151; border: 1px solid #f3f4f6;">
-                "${message}"
+                "${escapeHtml(message)}"
               </div>
             </div>` : ""}
 
@@ -241,6 +241,9 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PUT(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "requests:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await req.json();
     const { id, status } = body;
@@ -259,7 +262,7 @@ export async function PUT(req: NextRequest) {
     }
 
     try {
-      await fetchFromBackend(`/requests/${id}`, {
+      await fetchFromBackend(`/requests/${encodeURIComponent(String(id))}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
@@ -273,6 +276,9 @@ export async function PUT(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "requests:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
@@ -288,7 +294,7 @@ export async function DELETE(req: NextRequest) {
     memoryRequests = memoryRequests.filter((q) => String(q.id) !== String(id));
 
     try {
-      await fetchFromBackend(`/requests/${id}`, {
+      await fetchFromBackend(`/requests/${encodeURIComponent(String(id))}`, {
         method: "DELETE",
       }, 10000);
     } catch {}

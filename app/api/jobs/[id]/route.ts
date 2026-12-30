@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getMemoryJobs, updateMemoryJob, deleteMemoryJob } from "../jobs-store";
 import { fetchFromBackend } from "../../backend-helper";
+import { requireAuth } from "../../auth-session";
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -40,7 +41,7 @@ function validateJobBody(body: Record<string, unknown>): string[] {
 export async function GET(request: NextRequest, { params }: Params) {
   const { id } = await params;
   try {
-    const res = await fetchFromBackend(`/jobs/${id}`, { cache: "no-store" }, 10000);
+    const res = await fetchFromBackend(`/jobs/${encodeURIComponent(String(id))}`, { cache: "no-store" }, 10000);
     if (res && res.ok) {
       const data = await res.json().catch(() => null);
       if (data && (data.id || data.slug)) {
@@ -59,6 +60,9 @@ export async function GET(request: NextRequest, { params }: Params) {
 }
 
 export async function PUT(request: NextRequest, { params }: Params) {
+  const { errorResponse } = await requireAuth(request, "openings:manage");
+  if (errorResponse) return errorResponse;
+
   const { id } = await params;
   try {
     const body = await request.json();
@@ -71,7 +75,7 @@ export async function PUT(request: NextRequest, { params }: Params) {
     const updatedLocal = updateMemoryJob(id, body);
 
     try {
-      const res = await fetchFromBackend(`/jobs/${id}`, {
+      const res = await fetchFromBackend(`/jobs/${encodeURIComponent(String(id))}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -92,17 +96,20 @@ export async function PUT(request: NextRequest, { params }: Params) {
 
     return NextResponse.json({ error: "Failed to update job" }, { status: 400 });
   } catch (err: any) {
-    return NextResponse.json({ error: "Failed to update job", details: err?.message }, { status: 500 });
+    return NextResponse.json({ error: "Failed to update job" }, { status: 500 });
   }
 }
 
 export async function DELETE(request: NextRequest, { params }: Params) {
+  const { errorResponse } = await requireAuth(request, "openings:manage");
+  if (errorResponse) return errorResponse;
+
   const { id } = await params;
   try {
     deleteMemoryJob(id);
 
     try {
-      await fetchFromBackend(`/jobs/${id}`, {
+      await fetchFromBackend(`/jobs/${encodeURIComponent(String(id))}`, {
         method: "DELETE",
       }, 10000);
     } catch {}

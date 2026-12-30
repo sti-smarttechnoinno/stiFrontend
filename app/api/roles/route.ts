@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../backend-helper";
+import { requireAuth } from "../auth-session";
 import { ALL_PERMISSIONS, type RoleItem } from "../../types/roles";
 import { DEFAULT_ROLES, getMemoryRoles, setMemoryRoles } from "./roles-store";
 
@@ -9,7 +10,10 @@ export { ALL_PERMISSIONS, type RoleItem };
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const { errorResponse } = await requireAuth(request, "access:view");
+  if (errorResponse) return errorResponse;
+
   let memoryRoles = getMemoryRoles();
 
   try {
@@ -41,6 +45,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const { errorResponse } = await requireAuth(request, "access:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await request.json();
     const { name, description, permissions } = body;
@@ -77,6 +84,9 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
+  const { errorResponse } = await requireAuth(request, "access:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await request.json();
     const { id, name, description, permissions } = body;
@@ -93,17 +103,26 @@ export async function PUT(request: NextRequest) {
     }
 
     const existing = memoryRoles[index];
+    if (existing.isSystem) {
+      return NextResponse.json({ error: "System roles cannot be modified." }, { status: 403 });
+    }
+
+    const validPermIds = new Set(ALL_PERMISSIONS.map((p) => p.id));
+    const filteredPermissions = Array.isArray(permissions)
+      ? permissions.filter((p): p is string => typeof p === "string" && validPermIds.has(p))
+      : existing.permissions;
+
     const updatedRole: RoleItem = {
       ...existing,
       name: name !== undefined ? name.trim() : existing.name,
       description: description !== undefined ? description.trim() : existing.description,
-      permissions: Array.isArray(permissions) ? permissions : existing.permissions,
+      permissions: filteredPermissions,
     };
 
     memoryRoles[index] = updatedRole;
     setMemoryRoles(memoryRoles);
 
-    fetchFromBackend(`/roles/${id}`, {
+    fetchFromBackend(`/roles/${encodeURIComponent(String(id))}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updatedRole),
@@ -116,6 +135,9 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const { errorResponse } = await requireAuth(request, "access:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
@@ -134,7 +156,7 @@ export async function DELETE(request: NextRequest) {
     memoryRoles = memoryRoles.filter((r) => String(r.id) !== String(id));
     setMemoryRoles(memoryRoles);
 
-    fetchFromBackend(`/roles/${id}`, {
+    fetchFromBackend(`/roles/${encodeURIComponent(String(id))}`, {
       method: "DELETE",
     }).catch(() => null);
 

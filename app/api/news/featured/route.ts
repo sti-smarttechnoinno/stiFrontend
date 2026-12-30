@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../../backend-helper";
+import { requireAuth } from "../../auth-session";
 
 let memoryFeaturedId: string | number | null = null;
 
@@ -21,7 +23,8 @@ export async function GET() {
     if (res && res.ok) {
       const list = await res.json().catch(() => null);
       if (Array.isArray(list) && list.length > 0) {
-        const featuredItem = list.find((item: any) => item.featured === true);
+        const publishedList = list.filter((item: any) => !item.status || item.status === "Published");
+        const featuredItem = publishedList.find((item: any) => item.featured === true);
         if (featuredItem) {
           memoryFeaturedId = featuredItem.id;
           return NextResponse.json(
@@ -29,19 +32,13 @@ export async function GET() {
             { headers: { "Cache-Control": "no-store, max-age=0" } }
           );
         }
-        const firstPublished = list.find((item: any) => !item.status || item.status === "Published");
-        if (firstPublished) {
-          memoryFeaturedId = firstPublished.id;
+        if (publishedList.length > 0) {
+          memoryFeaturedId = publishedList[0].id;
           return NextResponse.json(
-            { featuredId: firstPublished.id },
+            { featuredId: publishedList[0].id },
             { headers: { "Cache-Control": "no-store, max-age=0" } }
           );
         }
-        memoryFeaturedId = list[0].id;
-        return NextResponse.json(
-          { featuredId: list[0].id },
-          { headers: { "Cache-Control": "no-store, max-age=0" } }
-        );
       }
     }
   } catch {}
@@ -56,12 +53,19 @@ export async function GET() {
   );
 }
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "news:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await req.json();
     const targetId = body.id !== undefined ? body.id : body.featuredId;
 
-    if (targetId !== undefined && targetId !== null) {
+    const isValidTarget =
+      (typeof targetId === "string" && targetId.trim().length > 0 && targetId.length <= 128) ||
+      (typeof targetId === "number" && Number.isFinite(targetId) && targetId > 0);
+
+    if (isValidTarget) {
       memoryFeaturedId = targetId;
 
       // Update backend if supported

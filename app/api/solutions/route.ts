@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../backend-helper";
+import { requireAuth } from "../auth-session";
 
 export async function GET() {
   try {
@@ -19,6 +20,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const { errorResponse } = await requireAuth(request, "solutions:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await request.json();
 

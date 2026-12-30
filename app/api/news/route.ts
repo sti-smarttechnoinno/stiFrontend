@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../backend-helper";
+import { requireAuth } from "../auth-session";
 
 export interface ApiNewsItem {
   id: number | string;
@@ -65,7 +67,10 @@ export async function GET() {
   return NextResponse.json(memoryNews);
 }
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "news:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await req.json();
 

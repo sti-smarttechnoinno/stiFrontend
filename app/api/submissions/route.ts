@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../backend-helper";
+import { checkRateLimit as sharedRateLimit, requireAuth } from "../auth-session";
+import { escapeHtml, extractSafeResendAttachment, readBoundedJson, sanitizeHttpUrl } from "../form-security";
 
 export interface FileAttachment {
   name: string;
@@ -55,7 +57,10 @@ function checkRateLimit(ip: string): boolean {
 
 let memorySubmissions: SubmissionItem[] | null = null;
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "submissions:view");
+  if (errorResponse) return errorResponse;
+
   try {
     const res = await fetchFromBackend("/submissions", { cache: "no-store" }, 10000);
     if (res && res.ok) {
@@ -80,22 +85,14 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    // Extract IP address for rate limiting
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
+    const rateLimited = sharedRateLimit(req, "form-submissions", 3, 10 * 60 * 1000);
+    if (rateLimited) return rateLimited;
 
-    // 1. Rate Limit Check
-    if (!checkRateLimit(ip)) {
-      return NextResponse.json(
-        { error: "Too many application attempts. Please wait 10 minutes before submitting again." },
-        { status: 429 }
-      );
-    }
-
-    const body = await req.json();
+    const { data: body, errorResponse: bodyError } = await readBoundedJson(req, 12 * 1024 * 1024);
+    if (bodyError) return bodyError;
 
     // 2. Anti-Spam Honeypot Check
     if (body.hp_website && String(body.hp_website).trim() !== "") {
-      console.warn(`[Anti-Spam] Honeypot triggered by IP ${ip}`);
       return NextResponse.json({ success: true, message: "Application received." });
     }
 
@@ -128,8 +125,8 @@ export async function POST(req: NextRequest) {
       nationality: body.nationality || "",
       experience: body.experience || "",
       education: body.education || "",
-      linkedin: body.linkedin || "",
-      portfolio: body.portfolio || "",
+      linkedin: sanitizeHttpUrl(body.linkedin),
+      portfolio: sanitizeHttpUrl(body.portfolio),
       salary: body.salary || "",
       availability: body.availability || "",
       message: body.message || "",
@@ -145,6 +142,9 @@ export async function POST(req: NextRequest) {
       memorySubmissions = [];
     }
     memorySubmissions.unshift(submissionData);
+    if (memorySubmissions.length > 200) {
+      memorySubmissions.length = 200;
+    }
 
     // 4. Save to Backend Database
     try {
@@ -171,38 +171,24 @@ export async function POST(req: NextRequest) {
 
         const emailAttachments: Array<{ filename: string; content: string }> = [];
 
-        const extractResendAttachment = (fileObj: any, defaultName: string) => {
-          if (!fileObj) return null;
-          if (typeof fileObj === "object" && fileObj.url && fileObj.url.startsWith("data:")) {
-            const parts = fileObj.url.split(",");
-            if (parts.length > 1) {
-              return { filename: fileObj.name || defaultName, content: parts[1] };
-            }
-          }
-          if (typeof fileObj === "string" && fileObj.startsWith("data:")) {
-            const parts = fileObj.split(",");
-            if (parts.length > 1) {
-              return { filename: defaultName, content: parts[1] };
-            }
-          }
-          return null;
-        };
-
-        const cvAtt = extractResendAttachment(submissionData.cv_file, `CV_${candidateName.replace(/\s+/g, "_")}.pdf`);
+        const cvAtt = extractSafeResendAttachment(submissionData.cv_file, `CV_${candidateName.replace(/\s+/g, "_")}.pdf`);
         if (cvAtt) emailAttachments.push(cvAtt);
 
-        const coverAtt = extractResendAttachment(submissionData.cover_file, `Cover_${candidateName.replace(/\s+/g, "_")}.pdf`);
+        const coverAtt = extractSafeResendAttachment(submissionData.cover_file, `Cover_${candidateName.replace(/\s+/g, "_")}.pdf`);
         if (coverAtt) emailAttachments.push(coverAtt);
 
-        const certAtt = extractResendAttachment(submissionData.cert_file, `Certificates_${candidateName.replace(/\s+/g, "_")}.pdf`);
+        const certAtt = extractSafeResendAttachment(submissionData.cert_file, `Certificates_${candidateName.replace(/\s+/g, "_")}.pdf`);
         if (certAtt) emailAttachments.push(certAtt);
 
         const getFileName = (fileObj: any) => {
           if (!fileObj) return "None";
-          if (typeof fileObj === "object" && fileObj.name) return fileObj.name;
-          if (typeof fileObj === "string") return fileObj.startsWith("data:") ? "Uploaded Document" : fileObj;
+          if (typeof fileObj === "object" && fileObj.name) return escapeHtml(fileObj.name);
+          if (typeof fileObj === "string") return fileObj.startsWith("data:") ? "Uploaded Document" : escapeHtml(fileObj);
           return "Uploaded Document";
         };
+
+        const safeLinkedin = sanitizeHttpUrl(submissionData.linkedin);
+        const safePortfolio = sanitizeHttpUrl(submissionData.portfolio);
 
         const emailHtml = `
           <div style="font-family: Arial, sans-serif; max-width: 650px; margin: 0 auto; border: 1px solid #e5e7eb; border-radius: 16px; padding: 24px; background-color: #ffffff;">
@@ -213,34 +199,34 @@ export async function POST(req: NextRequest) {
 
             <div style="margin-bottom: 20px;">
               <h3 style="color: #111827; font-size: 16px; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;">Candidate Personal & Contact Details</h3>
-              <p><strong>Candidate Name:</strong> ${candidateName}</p>
-              <p><strong>Target Position:</strong> <span style="color: #D71920; font-weight: bold; font-size: 15px;">${position}</span></p>
-              <p><strong>Email Address:</strong> <a href="mailto:${email}">${email}</a></p>
-              <p><strong>Phone Number:</strong> <a href="tel:${phone}">${phone}</a></p>
-              <p><strong>City / Wilaya:</strong> ${submissionData.city || "N/A"}</p>
-              <p><strong>Nationality:</strong> ${submissionData.nationality || "N/A"}</p>
+              <p><strong>Candidate Name:</strong> ${escapeHtml(candidateName)}</p>
+              <p><strong>Target Position:</strong> <span style="color: #D71920; font-weight: bold; font-size: 15px;">${escapeHtml(position)}</span></p>
+              <p><strong>Email Address:</strong> <a href="mailto:${encodeURIComponent(email)}">${escapeHtml(email)}</a></p>
+              <p><strong>Phone Number:</strong> <a href="tel:${encodeURIComponent(phone)}">${escapeHtml(phone)}</a></p>
+              <p><strong>City / Wilaya:</strong> ${escapeHtml(submissionData.city || "N/A")}</p>
+              <p><strong>Nationality:</strong> ${escapeHtml(submissionData.nationality || "N/A")}</p>
             </div>
 
             <div style="margin-bottom: 20px;">
               <h3 style="color: #111827; font-size: 16px; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;">Professional Background & Preferences</h3>
-              <p><strong>Years of Experience:</strong> ${submissionData.experience || "N/A"}</p>
-              <p><strong>Education Level:</strong> ${submissionData.education || "N/A"}</p>
-              <p><strong>Expected Salary:</strong> ${submissionData.salary || "N/A"}</p>
-              <p><strong>Notice Period / Availability:</strong> ${submissionData.availability || "N/A"}</p>
+              <p><strong>Years of Experience:</strong> ${escapeHtml(submissionData.experience || "N/A")}</p>
+              <p><strong>Education Level:</strong> ${escapeHtml(submissionData.education || "N/A")}</p>
+              <p><strong>Expected Salary:</strong> ${escapeHtml(submissionData.salary || "N/A")}</p>
+              <p><strong>Notice Period / Availability:</strong> ${escapeHtml(submissionData.availability || "N/A")}</p>
             </div>
 
-            ${submissionData.linkedin || submissionData.portfolio ? `
+            ${safeLinkedin || safePortfolio ? `
             <div style="margin-bottom: 20px;">
               <h3 style="color: #111827; font-size: 16px; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;">Online Profiles & Links</h3>
-              ${submissionData.linkedin ? `<p><strong>LinkedIn Profile:</strong> <a href="${submissionData.linkedin}">${submissionData.linkedin}</a></p>` : ""}
-              ${submissionData.portfolio ? `<p><strong>Portfolio / Website:</strong> <a href="${submissionData.portfolio}">${submissionData.portfolio}</a></p>` : ""}
+              ${safeLinkedin ? `<p><strong>LinkedIn Profile:</strong> <a href="${escapeHtml(safeLinkedin)}">${escapeHtml(safeLinkedin)}</a></p>` : ""}
+              ${safePortfolio ? `<p><strong>Portfolio / Website:</strong> <a href="${escapeHtml(safePortfolio)}">${escapeHtml(safePortfolio)}</a></p>` : ""}
             </div>` : ""}
 
             ${submissionData.message ? `
             <div style="margin-bottom: 20px;">
               <h3 style="color: #111827; font-size: 16px; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;">Cover Note / Additional Comments</h3>
               <div style="background-color: #f9fafb; padding: 14px; border-radius: 10px; font-style: italic; color: #374151; border: 1px solid #f3f4f6;">
-                "${submissionData.message}"
+                "${escapeHtml(submissionData.message)}"
               </div>
             </div>` : ""}
 
@@ -289,6 +275,9 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PUT(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "submissions:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await req.json();
     const { id, status } = body;
@@ -308,7 +297,7 @@ export async function PUT(req: NextRequest) {
 
     // Update in backend DB
     try {
-      await fetchFromBackend(`/submissions/${id}`, {
+      await fetchFromBackend(`/submissions/${encodeURIComponent(String(id))}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
@@ -322,6 +311,9 @@ export async function PUT(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "submissions:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
@@ -337,7 +329,7 @@ export async function DELETE(req: NextRequest) {
     memorySubmissions = memorySubmissions.filter((s) => String(s.id) !== String(id));
 
     try {
-      await fetchFromBackend(`/submissions/${id}`, {
+      await fetchFromBackend(`/submissions/${encodeURIComponent(String(id))}`, {
         method: "DELETE",
       }, 10000);
     } catch {}

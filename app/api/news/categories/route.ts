@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import type { NextRequest } from "next/server";
+import { requireAuth } from "../../auth-session";
 
 export interface CategoryTranslation {
   en: string;
@@ -69,7 +71,10 @@ export async function GET() {
   });
 }
 
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "news:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await req.json();
     const { en, ar, fr } = body;
@@ -79,8 +84,14 @@ export async function POST(req: Request) {
     }
 
     const id = en.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+    if (!id) {
+      return NextResponse.json({ error: "English category name must contain alphanumeric characters" }, { status: 400 });
+    }
 
     const cats = getCategories();
+    if (cats.length >= 50) {
+      return NextResponse.json({ error: "Maximum category limit reached" }, { status: 400 });
+    }
     // Check if category already exists
     if (!cats.some((c) => c.id === id)) {
       cats.push({
@@ -101,7 +112,10 @@ export async function POST(req: Request) {
   }
 }
 
-export async function DELETE(req: Request) {
+export async function DELETE(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "news:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");

@@ -63,6 +63,20 @@ function parseGoogleMapInputs(gmapsEmbedInput?: string, addressText?: string) {
     externalUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
   }
 
+  // Enforce safe https:// Google Maps embed URL
+  try {
+    const parsedEmbed = new URL(embedUrl);
+    const isAllowedHost =
+      parsedEmbed.hostname === "www.google.com" ||
+      parsedEmbed.hostname === "maps.google.com" ||
+      parsedEmbed.hostname === "google.com";
+    if (parsedEmbed.protocol !== "https:" || !isAllowedHost || !parsedEmbed.pathname.startsWith("/maps")) {
+      embedUrl = DEFAULT_EMBED_URL;
+    }
+  } catch {
+    embedUrl = DEFAULT_EMBED_URL;
+  }
+
   return { embedUrl, externalUrl };
 }
 

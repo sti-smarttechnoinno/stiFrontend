@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { parseAndVerifySessionToken, SESSION_COOKIE_NAME } from "./app/api/auth-session";
 
 const locales = ["en", "fr", "ar"];
 const defaultLocale = "en";
@@ -32,21 +33,26 @@ function getLocale(request: NextRequest): string {
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
-  const token = request.cookies.get("sti_admin_token")?.value;
+  const rawToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const session = parseAndVerifySessionToken(rawToken);
 
   // Protect /console and /console/* routes
   if (pathname.startsWith("/console")) {
-    if (!token) {
+    if (!session) {
       const loginUrl = new URL("/gate/login", request.url);
       loginUrl.searchParams.set("from", pathname);
-      return NextResponse.redirect(loginUrl);
+      const res = NextResponse.redirect(loginUrl);
+      if (rawToken) {
+        res.cookies.delete(SESSION_COOKIE_NAME);
+      }
+      return res;
     }
     return NextResponse.next();
   }
 
   // Handle /gate/login route: DO NOT redirect to /en/gate/login
   if (pathname.startsWith("/gate")) {
-    if (token) {
+    if (session) {
       return NextResponse.redirect(new URL("/console", request.url));
     }
     return NextResponse.next();

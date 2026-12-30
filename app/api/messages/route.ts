@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { fetchFromBackend } from "../backend-helper";
+import { checkRateLimit as sharedRateLimit, requireAuth } from "../auth-session";
+import { escapeHtml, readBoundedJson } from "../form-security";
 
 export interface ContactMessageItem {
   id: number | string;
@@ -39,7 +41,10 @@ function checkRateLimit(ip: string): boolean {
 
 let memoryMessages: ContactMessageItem[] = [];
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "mailbox:view");
+  if (errorResponse) return errorResponse;
+
   try {
     const res = await fetchFromBackend("/messages", { cache: "no-store" }, 10000);
     if (res && res.ok) {
@@ -63,22 +68,14 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    // Extract IP address for rate limiting
-    const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "127.0.0.1";
+    const rateLimited = sharedRateLimit(req, "form-messages", 3, 10 * 60 * 1000);
+    if (rateLimited) return rateLimited;
 
-    // 1. Rate Limit Check
-    if (!checkRateLimit(ip)) {
-      return NextResponse.json(
-        { error: "Too many contact attempts. Please wait 10 minutes before sending another message." },
-        { status: 429 }
-      );
-    }
-
-    const body = await req.json();
+    const { data: body, errorResponse: bodyError } = await readBoundedJson(req, 100 * 1024);
+    if (bodyError) return bodyError;
 
     // 2. Anti-Spam Honeypot Check
     if (body.hp_website && String(body.hp_website).trim() !== "") {
-      console.warn(`[Anti-Spam] Honeypot triggered by IP ${ip}`);
       return NextResponse.json({ success: true, message: "Message received." });
     }
 
@@ -113,11 +110,14 @@ export async function POST(req: NextRequest) {
       date: formattedDate,
     };
 
-    // Save in memory
+    // Save in memory (bounded to 200 entries)
     if (!memoryMessages) {
       memoryMessages = [];
     }
     memoryMessages.unshift(messageData);
+    if (memoryMessages.length > 200) {
+      memoryMessages.length = 200;
+    }
 
     // 4. Save to Backend Database
     try {
@@ -146,17 +146,17 @@ export async function POST(req: NextRequest) {
 
             <div style="margin-bottom: 20px;">
               <h3 style="color: #111827; font-size: 16px; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;">Contact Information</h3>
-              <p><strong>Sender Name:</strong> ${name}</p>
-              ${company_name ? `<p><strong>Company Name:</strong> ${company_name}</p>` : ""}
-              <p><strong>Email Address:</strong> <a href="mailto:${email}">${email}</a></p>
-              <p><strong>Phone Number:</strong> <a href="tel:${phone}">${phone}</a></p>
-              <p><strong>Subject:</strong> <span style="color: #D71920; font-weight: bold;">${subject}</span></p>
+              <p><strong>Sender Name:</strong> ${escapeHtml(name)}</p>
+              ${company_name ? `<p><strong>Company Name:</strong> ${escapeHtml(company_name)}</p>` : ""}
+              <p><strong>Email Address:</strong> <a href="mailto:${encodeURIComponent(email)}">${escapeHtml(email)}</a></p>
+              <p><strong>Phone Number:</strong> <a href="tel:${encodeURIComponent(phone)}">${escapeHtml(phone)}</a></p>
+              <p><strong>Subject:</strong> <span style="color: #D71920; font-weight: bold;">${escapeHtml(subject)}</span></p>
             </div>
 
             <div style="margin-bottom: 20px;">
               <h3 style="color: #111827; font-size: 16px; border-bottom: 2px solid #f3f4f6; padding-bottom: 8px; margin-bottom: 12px;">Message Content</h3>
               <div style="background-color: #f9fafb; padding: 16px; border-radius: 12px; color: #374151; border: 1px solid #f3f4f6; line-height: 1.6; white-space: pre-wrap;">
-${message}
+${escapeHtml(message)}
               </div>
             </div>
 
@@ -192,6 +192,9 @@ ${message}
 }
 
 export async function PUT(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "mailbox:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const body = await req.json();
     const { id, status } = body;
@@ -211,7 +214,7 @@ export async function PUT(req: NextRequest) {
 
     // Update in backend DB
     try {
-      await fetchFromBackend(`/messages/${id}`, {
+      await fetchFromBackend(`/messages/${encodeURIComponent(String(id))}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
@@ -225,6 +228,9 @@ export async function PUT(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  const { errorResponse } = await requireAuth(req, "mailbox:manage");
+  if (errorResponse) return errorResponse;
+
   try {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
@@ -240,7 +246,7 @@ export async function DELETE(req: NextRequest) {
     memoryMessages = memoryMessages.filter((m) => String(m.id) !== String(id));
 
     try {
-      await fetchFromBackend(`/messages/${id}`, {
+      await fetchFromBackend(`/messages/${encodeURIComponent(String(id))}`, {
         method: "DELETE",
       }, 10000);
     } catch {}

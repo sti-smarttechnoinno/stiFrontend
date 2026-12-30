@@ -635,15 +635,28 @@ export default function ApplicationsPage() {
               </div>
 
               {/* Online Profiles */}
-              {(activeModalApp.linkedin || activeModalApp.portfolio) && (
+              {(() => {
+                const toSafeHttpUrl = (val?: string) => {
+                  if (!val) return "";
+                  try {
+                    const u = new URL(val.trim());
+                    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : "";
+                  } catch {
+                    return "";
+                  }
+                };
+                const safeLinkedin = toSafeHttpUrl(activeModalApp.linkedin);
+                const safePortfolio = toSafeHttpUrl(activeModalApp.portfolio);
+                if (!safeLinkedin && !safePortfolio) return null;
+                return (
                 <div>
                   <h4 className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mb-2">
                     Online Profiles & Portfolios
                   </h4>
                   <div className="flex flex-wrap gap-3">
-                    {activeModalApp.linkedin && (
+                    {safeLinkedin && (
                       <a
-                        href={activeModalApp.linkedin}
+                        href={safeLinkedin}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-100 text-xs font-bold hover:bg-blue-100 transition-colors"
@@ -653,9 +666,9 @@ export default function ApplicationsPage() {
                         <ExternalLink size={12} />
                       </a>
                     )}
-                    {activeModalApp.portfolio && (
+                    {safePortfolio && (
                       <a
-                        href={activeModalApp.portfolio}
+                        href={safePortfolio}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-100 text-gray-800 border border-gray-200 text-xs font-bold hover:bg-gray-200 transition-colors"
@@ -667,7 +680,8 @@ export default function ApplicationsPage() {
                     )}
                   </div>
                 </div>
-              )}
+                );
+              })()}
 
               {/* Uploaded Attachments */}
               {(activeModalApp.cv_file || activeModalApp.cover_file || activeModalApp.cert_file) && (
